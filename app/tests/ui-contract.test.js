@@ -76,7 +76,7 @@ test("browser app and context inspector modules remain valid JavaScript", async 
 });
 
 
-test("edge inspector orders AND assumptions → method → conclusion → justification → mistakes", async () => {
+test("edge inspector presents the argument before its conclusion", async () => {
   const app = await readFile(new URL("../src/app.js", import.meta.url), "utf8");
   const code = app.slice(app.indexOf("function edgeInspector("), app.indexOf("function pathInspector("));
   for (const label of ["Required assumptions", "Inference method", "Conclusion", "Detailed justification"]) {
@@ -84,7 +84,9 @@ test("edge inspector orders AND assumptions → method → conclusion → justif
   }
   assert.ok(code.indexOf("Required assumptions") < code.indexOf("Inference method"));
   assert.ok(code.indexOf("Inference method") < code.indexOf("Conclusion"));
-  assert.ok(code.indexOf("Conclusion") < code.indexOf("Detailed justification"));
+  assert.ok(code.indexOf("${flow}") < code.indexOf("${reasoning}"));
+  assert.ok(code.indexOf("${reasoning}") < code.indexOf("${conclusion}"));
+  assert.match(app, /selectItem\(next.type, next.id, true\)/);
   assert.ok(code.includes("mistakesSection(audit.mistakes)"), "Common mistakes must remain visible");
   assert.match(app, /function theoremRequirements\(/);
   assert.match(app, /theorem\.required_hypotheses/);

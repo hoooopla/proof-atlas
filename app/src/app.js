@@ -415,12 +415,28 @@ function advancedFields(content) {
 function inspectorHeader(kind, title, id, { verification, verified = false, commentType, canEdit = true } = {}) {
   const advanced = state.inspectorMode === "edit";
   const comments = activeDoc()?.comments?.filter((item) => item.type === commentType && item.id === id).length ?? 0;
+  if (verification) {
+    const mode = state.inspectorMode;
+    const next = !state.report.errors.length && reviewProgress(activeDoc(), state.selection).next;
+    return `<header class="reading-header proof-focus" data-view="${mode}">
+      <div class="focus-meta">${escapeHtml(kind)} ${copyId(id)}
+        <span class="focus-status ${verified ? "done" : ""}">${verified ? "Verified" : "Unchecked"}</span>
+      </div>
+      <h2>${mathHtml(title)}</h2>
+      <div class="focus-tabs" role="group" aria-label="Inspector mode">
+        ${["read","review","edit"].map(m => `<button data-action="inspector-mode" data-mode="${m}" aria-pressed="${mode === m}">${m[0].toUpperCase()+m.slice(1)}</button>`).join("")}
+      </div>
+      ${mode === "review" ? `<div class="reading-actions">
+        <label class="reading-verify"><input type="checkbox" data-verify-${verification}="${escapeAttribute(id)}" ${verified ? "checked" : ""}> ${verified ? "Verified" : "Mark verified"}</label>
+        <button class="reading-action" data-action="inspector-comment" aria-expanded="${state.commentComposerOpen}">Comment${comments ? " ("+comments+")" : ""}</button>
+        ${next ? '<button class="reading-action" data-action="next-check">Next unchecked →</button>' : ""}
+      </div>` : ""}
+    </header>${mode === "review" ? `<div class="review-prompt">${verification === "node" ? "Is this assertion precise and valid under its stated assumptions?" : "Do the premises justify the conclusion? Check each theorem’s hypotheses and permission to cite it."}</div>` : ""}`;
+  }
   return `<header class="reading-header">
     <div class="reading-header-label">${escapeHtml(kind)} <span class="reading-header-id">${copyId(id)}</span></div>
     <h2>${mathHtml(title)}</h2>
     <div class="reading-actions">
-      ${verification ? `<label class="reading-verify" title="Manual mathematical verification, not automated proof"><input type="checkbox" data-verify-${verification}="${escapeAttribute(id)}" ${verified ? "checked" : ""}><span>${verified ? "Verified" : "Mark verified"}</span></label>` : ""}
-      ${verification && !state.report.errors.length && reviewProgress(activeDoc(), state.selection).next ? '<button class="reading-action" data-action="next-check">Next unchecked</button>' : ""}
       ${commentType ? `<button type="button" class="reading-action ${state.commentComposerOpen ? "active" : ""}" data-action="inspector-comment" aria-expanded="${state.commentComposerOpen}">Comment${comments ? ` <span class="comment-count">${comments}</span>` : ""}</button>` : ""}
       ${canEdit ? `<button type="button" class="reading-action technical-toggle ${advanced ? "active" : ""}" data-action="inspector-mode" data-mode="${advanced ? "read" : "edit"}" aria-expanded="${advanced}">${advanced ? "Hide fields" : "Technical fields"}</button>` : ""}
     </div>
@@ -581,7 +597,7 @@ function nodeInspector(graph, node) {
     getRelatedMistakes(graph, edge.id)).map((mistake) => [mistake.id, mistake])).values()];
   const verified = activeDoc().verification.nodes.get(node.id) === nodeFingerprint(graph, node.id);
   return `<div class="inspector-content reading-inspector">
-    ${inspectorHeader(node.type, "Assertion", node.id, { verification: "node", verified, commentType: "node", canEdit: false })}
+    ${inspectorHeader(node.type, node.title || "Assertion", node.id, { verification: "node", verified, commentType: "node", canEdit: false })}
     <div class="reading-body">
       ${mathFieldSection("nodes", node.id, "assertion", "Mathematical assertion to verify", node.assertion ?? node.claim, "reading-hero")}
       ${node.scope ? readingSection("Local assumptions / scope to check", renderedMath(formatValue(node.scope)), "reading-proof-checks") : ""}
@@ -643,6 +659,8 @@ function edgeInspector(graph, edge) {
       </div>
       <span class="reading-flow-arrow" aria-hidden="true">↓</span>
     </div>
+  </section>`;
+  const conclusion = `<section class="reading-section reading-inference-flow">
     <h3>Conclusion to establish</h3>
     ${audit.target ? statementLink(audit.target, "Target assertion") : `<span class="reading-hint">Conclusion unavailable.</span>`}
   </section>`;
@@ -661,15 +679,16 @@ function edgeInspector(graph, edge) {
   );
 
   return `<div class="inspector-content reading-inspector reading-edge-inspector">
-    ${inspectorHeader("Inference", "Review inference", edge.id, { verification: "edge", verified, commentType: "edge" })}
+    ${inspectorHeader("Inference", audit.method || "Review inference", edge.id, { verification: "edge", verified, commentType: "edge" })}
     <div class="reading-body">
       ${flow}
       ${reasoning}
+      ${conclusion}
       ${obligations}
       ${audit.scope ? readingSection("Local assumptions and scope", renderedMath(formatValue(audit.scope)), "reading-proof-checks") : ""}
       ${mistakesSection(audit.mistakes)}
       ${theoremRequirements(audit.theorems)}
-      ${auditChecklist()}
+      ${state.inspectorMode === "review" ? auditChecklist() : ""}
       ${advanced}
       ${commentBox("edge", edge.id, "justification")}
     </div>
@@ -909,8 +928,8 @@ function applyView() {
   if (world) world.style.transform = `translate(${state.view.x}px, ${state.view.y}px) scale(${state.view.scale})`;
 }
 
-function selectItem(type, id) {
-  state.inspectorMode = "read";
+function selectItem(type, id, reviewing = state.inspectorMode === "review") {
+  state.inspectorMode = reviewing && ["node","edge"].includes(type) ? "review" : "read";
   state.inlineEdit = null;
   state.commentComposerOpen = false;
   inspector.scrollTop = 0;
@@ -944,12 +963,11 @@ root.addEventListener("click", async (event) => {
     return;
   }
   if (action === "inspector-mode") {
-    state.inspectorMode = event.target.closest("[data-mode]")?.dataset.mode === "edit" ? "edit" : "read";
+    state.inspectorMode = event.target.closest("[data-mode]").dataset.mode;
     state.commentComposerOpen = false;
     state.inlineEdit = null;
-    const previousScroll = inspector.scrollTop;
     renderInspector();
-    inspector.scrollTop = previousScroll;
+    inspector.scrollTop = 0;
     return;
   }
   if (action === "edit-inline") {
@@ -995,7 +1013,7 @@ root.addEventListener("click", async (event) => {
     state.query = "";
     state.filters = new Set(NODE_TYPES);
     state.activePath = null;
-    selectItem(next.type, next.id);
+    selectItem(next.type, next.id, true);
     const item = workspace.querySelector(`[data-select-type="${next.type}"][data-select-id="${CSS.escape(next.id)}"]`);
     const viewport = workspace.querySelector(".graph-viewport");
     if (item && viewport) {
