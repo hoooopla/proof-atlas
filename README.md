@@ -120,3 +120,18 @@ mathematical correctness.
 Do not publish identifiable student submissions, grades or confidential
 course PDFs in this public repository. Student-answer auditing is a
 separate later stage, not part of initial graph generation.
+
+## Review an assignment locally
+
+Choose **Open assignment → Choose folder** (on small screens, **Open**).
+Select one assignment folder. Each problem subfolder can contain
+`solution.yaml` or `graph.yaml` in the existing graph format. Put
+`policy.yaml` at the assignment root. Optional `verification.md` and
+`mappings.yaml` can be shared at the root or scoped to a problem.
+A `mappings/` directory can also hold individual YAML, JSON, JSONL, CSV
+or Markdown files. For one problem, **Choose files** works without a folder.
+
+Use **Next unchecked** to inspect inferences and assertions. Mark each
+manually after checking it. The counter excludes path marks, file validation
+and supporting files. Policy, mappings and verification open as read-only
+text on demand. Export changes per problem before leaving the page.

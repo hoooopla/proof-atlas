@@ -5,6 +5,7 @@ import { contextCardsHtml, contextInspectorHtml } from "./context-ui.js";
 import { serializeYaml, compareGraphs, changeRequest } from "./review-core.js";
 import { edgeFingerprint, nodeFingerprint, pathFingerprint, pathKey, reviewState, sourceKey, validReviewState } from "./verification-core.js";
 import { inferenceAuditModel, pathAuditModel } from "./inspector-core.js";
+import { readAssignment, reviewProgress } from "./assignment.js";
 const root = document.querySelector("#root");
 const TYPE_LABELS = { premise: "Premises", milestone: "Milestones", goal: "Goals" };
 const state = {
@@ -38,10 +39,21 @@ root.innerHTML = `
     <aside class="inspector"></aside>
     <nav class="mobile-nav" aria-label="Mobile panels">
       <button data-mobile="sidebar">${icon("layers")} Explore</button>
-      <button data-action="upload">${icon("upload")} Upload</button>
+      <button data-action="upload">${icon("upload")} Open</button>
       <button data-mobile="inspector">${icon("info")} Inspect</button>
     </nav>
-    <input id="yaml-file" hidden type="file" multiple accept=".yaml,.yml,text/yaml">
+    <input id="yaml-file" hidden type="file" multiple accept=".yaml,.yml,.md,.json,.jsonl,.csv,text/yaml">
+    <input id="assignment-folder" hidden type="file" multiple webkitdirectory>
+    <dialog class="import-dialog" aria-labelledby="import-title">
+      <form method="dialog"><button aria-label="Close import">${icon("close")}</button></form>
+      <h2 id="import-title">Open assignment</h2>
+      <p>Choose a folder with one solution.yaml or graph.yaml per problem. Include policy.yaml at the top level, plus optional mappings and verification notes.</p>
+      <button data-action="folder">Choose folder</button>
+      <p>For one problem, select its graph and supporting files together. You can also open individual YAML graphs.</p>
+      <button data-action="files">Choose files</button>
+      <p>Files stay in this browser. Only review marks are saved locally. Export edits before closing.</p>
+      <strong role="alert"></strong>
+    </dialog>
     <div class="drop-overlay" hidden>${icon("upload", 28)}<strong>Drop YAML to inspect</strong><span>Nothing is uploaded to a server</span></div>
     <div class="workflow-overlay" hidden>
       <div class="workflow-scrim" data-action="close-workflow"></div>
@@ -156,11 +168,11 @@ function renderHeader() {
     <button class="header-action start-workflow-cta" data-action="start-workflow" aria-haspopup="dialog">${icon("branch", 14)}<span>Start Workflow</span></button>
     <div class="file-chip">${icon("file")}<span>${escapeHtml(state.fileName)}</span></div>
     <button type="button" class="status-chip ${valid ? "valid" : "invalid"}" data-select-type="validation" data-select-id="report" aria-label="Inspect structural validation results">
-      ${icon(valid ? "shield" : "warning")}<span>${valid ? `Valid · ${state.report.warnings.length} warnings` : `${state.report.errors.length} errors`}</span>
+      ${icon(valid ? "shield" : "warning")}<span>${valid ? `Structure OK · ${state.report.warnings.length} warnings` : `${state.report.errors.length} errors`}</span>
     </button>
     <button class="header-action ${state.compare ? "active" : ""}" data-action="compare" ${state.documents.length < 2 ? "disabled title=\"Open another YAML to compare\"" : ""}>Compare</button>
     <button class="header-action" data-action="export">Export</button>
-    <button class="upload-button" data-action="upload">${icon("upload")}<span>Open YAML</span></button>`;
+    <button class="upload-button" aria-label="Open assignment or YAML" data-action="upload">${icon("upload")}<span>Open assignment</span></button>`;
 }
 
 function activeDoc() { return state.documents.find((doc) => doc.key === state.activeDocument); }
@@ -172,12 +184,24 @@ function pathVerified(doc, goalId, path) {
   return doc.verification.paths.get(pathKey(goalId, path)) === pathFingerprint(doc.report.graph, path);
 }
 function renderTabs() {
-  tabbar.innerHTML = state.documents.map((doc) => `<button role="tab" aria-selected="${doc.key === state.activeDocument}" class="graph-tab ${doc.key === state.activeDocument ? "active" : ""}" data-tab="${doc.key}" title="${escapeAttribute(doc.name)}">${escapeHtml(doc.name)}${compareGraphs(doc.originalGraph, doc.report.graph).changes.length || doc.comments.length ? `<span class="tab-dot" aria-label="Draft changes"></span>` : ""}</button>`).join("") + `<button class="tab-add" data-action="upload" aria-label="Add YAML files">＋</button>`;
+  tabbar.innerHTML = state.documents.map((doc) => `<button role="tab" aria-selected="${doc.key === state.activeDocument}" class="graph-tab ${doc.key === state.activeDocument ? "active" : ""}" data-tab="${doc.key}" title="${escapeAttribute(doc.label || doc.name)}">${escapeHtml(doc.label || doc.name)}${compareGraphs(doc.originalGraph, doc.report.graph).changes.length || doc.comments.length ? `<span class="tab-dot" aria-label="Draft changes"></span>` : ""}</button>`).join("") + `<button class="tab-add" data-action="upload" aria-label="Add YAML files">＋</button>`;
 }
 
 function currentGoal(graph) {
   const goals = graph?.nodes?.filter((node) => node.type === "goal") ?? [];
   return goals.find((goal) => goal.id === state.goalId) ?? goals[0] ?? null;
+}
+
+function graphReviewHtml() {
+  const doc = activeDoc();
+  const { done, total, next } = reviewProgress(doc, state.selection);
+  const kinds = [...new Set(doc.references.map(ref => ref.kind))];
+  return `<section class="sidebar-section graph-review">
+    <div class="section-heading"><span>Graph review</span><span role="status">${done} / ${total}</span></div>
+    <progress aria-label="Checked assertions and inferences" value="${done}" max="${total}"></progress>
+    <button data-action="next-check" ${next ? "" : "disabled"}>${next ? "Next unchecked " + (next.type === "edge" ? "inference" : "assertion") : "All assertions and inferences checked"}</button>
+    ${kinds.map(kind => `<button data-select-type="reference" data-select-id="${doc.references.findIndex(ref => ref.kind === kind)}">${kind}</button>`).join("")}
+  </section>`;
 }
 
 function renderSidebar() {
@@ -188,6 +212,7 @@ function renderSidebar() {
   const paths = chosenGoal ? enumerateProofPaths(graph, chosenGoal.id) : [];
   sidebar.innerHTML = `
     <button class="mobile-close" data-mobile="close" aria-label="Close panel">${icon("close")}</button>
+    ${valid ? graphReviewHtml() : ""}
     <section class="sidebar-section problem-summary">
       <span class="eyebrow">Current problem</span>
       <h1>${escapeHtml(graph?.problem?.title || graph?.problem?.id || "No valid graph")}</h1>
@@ -217,14 +242,14 @@ function renderWorkspace() {
   if (state.exportOpen) {
     const doc = activeDoc();
     const request = changeRequest(doc);
-    workspace.innerHTML = `<div class="review-screen"><div class="review-heading"><span class="eyebrow">Handoff review</span><h2>Export ${escapeHtml(doc.name)}</h2><p>Review changes and comments before downloading. The full graph preserves a clear starting point for GPT Work.</p></div><div class="review-summary">${request.changes.length} graph changes · ${request.comments.length} comments · ${request.review_state.verified_nodes.length} verified nodes · ${request.review_state.verified_edges.length} verified inferences · ${request.review_state.verified_paths.length} verified paths · ${state.report.errors.length} validation errors</div>${changeListHtml(compareGraphs(doc.originalGraph, doc.report.graph), "draft")}${request.comments.map((c) => `<div class="review-row"><strong>Comment · ${escapeHtml(c.type)} ${escapeHtml(c.id)} · ${escapeHtml(c.field)}</strong><p>${escapeHtml(c.text)}</p></div>`).join("")}<div class="export-actions"><button class="primary-action" data-action="download-yaml" ${state.report.errors.length ? "disabled" : ""}>Download complete YAML</button><button class="header-action" data-action="download-request">Download change request</button><button class="header-action" data-action="export">Back to graph</button></div></div>`;
+    workspace.innerHTML = `<div class="review-screen"><div class="review-heading"><span class="eyebrow">Handoff review</span><h2>Export ${escapeHtml(doc.label || doc.name)}</h2><p>Review changes and comments before downloading. The full graph preserves a clear starting point for GPT Work.</p></div><div class="review-summary">${request.changes.length} graph changes · ${request.comments.length} comments · ${request.review_state.verified_nodes.length} verified nodes · ${request.review_state.verified_edges.length} verified inferences · ${request.review_state.verified_paths.length} verified paths · ${state.report.errors.length} validation errors</div>${changeListHtml(compareGraphs(doc.originalGraph, doc.report.graph), "draft")}${request.comments.map((c) => `<div class="review-row"><strong>Comment · ${escapeHtml(c.type)} ${escapeHtml(c.id)} · ${escapeHtml(c.field)}</strong><p>${escapeHtml(c.text)}</p></div>`).join("")}<div class="export-actions"><button class="primary-action" data-action="download-yaml" ${state.report.errors.length ? "disabled" : ""}>Download complete YAML</button><button class="header-action" data-action="download-request">Download change request</button><button class="header-action" data-action="export">Back to graph</button></div></div>`;
     return;
   }
   if (state.compare) {
     const before = state.documents.find((doc) => doc.key === state.compare.before);
     const after = state.documents.find((doc) => doc.key === state.compare.after);
     const diff = before?.report.graph && after?.report.graph ? compareGraphs(before.report.graph, after.report.graph) : { changes: [], affected: [] };
-    workspace.innerHTML = `<div class="review-screen"><div class="review-heading"><span class="eyebrow">Version comparison</span><h2>Review what changed</h2><div class="compare-pickers"><label>Previous<select data-compare="before">${state.documents.map((doc) => `<option value="${doc.key}" ${doc.key === state.compare.before ? "selected" : ""}>${escapeHtml(doc.name)}</option>`).join("")}</select></label><label>Revised<select data-compare="after">${state.documents.map((doc) => `<option value="${doc.key}" ${doc.key === state.compare.after ? "selected" : ""}>${escapeHtml(doc.name)}</option>`).join("")}</select></label></div></div>${before?.report.errors.length || after?.report.errors.length ? `<p class="compare-warning">Fix structural errors in both files before comparing.</p>` : `<div class="review-summary">${diff.changes.length} changed items · ${diff.affected.length} dependent items to reconsider</div>${changeListHtml(diff, "compare")}`}</div>`;
+    workspace.innerHTML = `<div class="review-screen"><div class="review-heading"><span class="eyebrow">Version comparison</span><h2>Review what changed</h2><div class="compare-pickers"><label>Previous<select data-compare="before">${state.documents.map((doc) => `<option value="${doc.key}" ${doc.key === state.compare.before ? "selected" : ""}>${escapeHtml(doc.label || doc.name)}</option>`).join("")}</select></label><label>Revised<select data-compare="after">${state.documents.map((doc) => `<option value="${doc.key}" ${doc.key === state.compare.after ? "selected" : ""}>${escapeHtml(doc.label || doc.name)}</option>`).join("")}</select></label></div></div>${before?.report.errors.length || after?.report.errors.length ? `<p class="compare-warning">Fix structural errors in both files before comparing.</p>` : `<div class="review-summary">${diff.changes.length} changed items · ${diff.affected.length} dependent items to reconsider</div>${changeListHtml(diff, "compare")}`}</div>`;
     return;
   }
   if (state.report.errors.length) {
@@ -298,6 +323,15 @@ function renderInspector() {
   const close = `<button class="mobile-close" data-mobile="close" aria-label="Close details">${icon("close")}</button>`;
   if (selection?.type === "difference" && state.compare) {
     inspector.innerHTML = close + differenceInspector(selection.id);
+    return;
+  }
+  if (selection?.type === "reference") {
+    const ref = activeDoc().references[Number(selection.id)];
+    const files = activeDoc().references;
+    const choices = files.map((file, i) => file.kind === ref.kind
+      ? `<option value="${i}" ${file === ref ? "selected" : ""}>${escapeHtml(file.path)}</option>` : "").filter(Boolean);
+    inspector.innerHTML = close + `<section class="reference-view"><span class="eyebrow">Read only · Imported file</span>
+      ${choices.length > 1 ? `<select aria-label="Reference file" data-reference>${choices.join("")}</select>` : `<h2>${escapeHtml(ref.path)}</h2>`}<pre>${escapeHtml(ref.text)}</pre></section>`;
     return;
   }
   if (selection?.type === "validation") {
@@ -386,6 +420,7 @@ function inspectorHeader(kind, title, id, { verification, verified = false, comm
     <h2>${mathHtml(title)}</h2>
     <div class="reading-actions">
       ${verification ? `<label class="reading-verify" title="Manual mathematical verification, not automated proof"><input type="checkbox" data-verify-${verification}="${escapeAttribute(id)}" ${verified ? "checked" : ""}><span>${verified ? "Verified" : "Mark verified"}</span></label>` : ""}
+      ${verification && !state.report.errors.length && reviewProgress(activeDoc(), state.selection).next ? '<button class="reading-action" data-action="next-check">Next unchecked</button>' : ""}
       ${commentType ? `<button type="button" class="reading-action ${state.commentComposerOpen ? "active" : ""}" data-action="inspector-comment" aria-expanded="${state.commentComposerOpen}">Comment${comments ? ` <span class="comment-count">${comments}</span>` : ""}</button>` : ""}
       ${canEdit ? `<button type="button" class="reading-action technical-toggle ${advanced ? "active" : ""}" data-action="inspector-mode" data-mode="${advanced ? "read" : "edit"}" aria-expanded="${advanced}">${advanced ? "Hide fields" : "Technical fields"}</button>` : ""}
     </div>
@@ -696,14 +731,19 @@ function linkList(label, items, type) {
 }
 
 function loadSource(source, name) {
+  const doc = createDocument({ source, name });
+  state.documents.push(doc);
+  activateDocument(doc.key);
+}
+
+function createDocument({ source, name, label, references = [] }) {
   const report = parseGraphYaml(source);
   const key = String(Date.now()) + "-" + String(Math.random()).slice(2);
   let stored = null;
   try { stored = JSON.parse(localStorage.getItem(sourceKey(source))); } catch { /* Local storage is optional. */ }
   const verification = report.graph && !report.errors.length ? validReviewState(report.graph, report.graph.review_state ?? stored ?? {}) : { nodes: new Map(), edges: new Map(), paths: new Map() };
-  const doc = { key, name, source, originalGraph: report.graph ? structuredClone(report.graph) : null, report, verification, comments: [], reviewed: new Set(), selection: null, view: { x: 0, y: 42, scale: 1 }, goalId: null };
-  state.documents.push(doc);
-  activateDocument(key);
+  return { key, name, label, references, source, originalGraph: report.graph ? structuredClone(report.graph) : null, report, verification, comments: [], reviewed: new Set(), selection: null, view: { x: 0, y: 42, scale: 1 }, goalId: null };
+
 }
 
 function activateDocument(key) {
@@ -714,6 +754,11 @@ function activateDocument(key) {
   if (current) { if (state.selection?.type !== "difference") current.selection = state.selection; current.view = { ...state.view }; current.goalId = state.goalId; }
   const doc = state.documents.find((entry) => entry.key === key);
   if (!doc) return;
+  state.compare = null;
+  state.mobilePanel = null;
+  state.query = "";
+  state.filters = new Set(NODE_TYPES);
+  inspector.scrollTop = sidebar.scrollTop = 0;
   state.activeDocument = key;
   state.report = doc.report;
   state.fileName = doc.name;
@@ -726,8 +771,20 @@ function activateDocument(key) {
 }
 
 async function loadFiles(files) {
-  for (const file of files) if (/\.ya?ml$/i.test(file.name)) loadSource(await file.text(), file.name);
-  fileInput.value = "";
+  if (!files.length) return;
+  try {
+    const entries = await readAssignment(files);
+    const docs = entries.map(createDocument);
+    state.documents.push(...docs);
+    if (importDialog.open) importDialog.close();
+    activateDocument(docs[0].key);
+    tabbar.querySelector(".active")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  } catch (error) {
+    importDialog.querySelector("strong").textContent = error.message;
+    if (!importDialog.open) importDialog.showModal();
+  } finally {
+    fileInput.value = folderInput.value = "";
+  }
 }
 
 function applyInlineField(input) {
@@ -852,6 +909,24 @@ function applyView() {
   if (world) world.style.transform = `translate(${state.view.x}px, ${state.view.y}px) scale(${state.view.scale})`;
 }
 
+function selectItem(type, id) {
+  state.inspectorMode = "read";
+  state.inlineEdit = null;
+  state.commentComposerOpen = false;
+  inspector.scrollTop = 0;
+  state.selection = { type, id };
+  if (state.selection.type === "edge" || state.selection.type === "node") state.activePath = null;
+  if (state.selection.type === "node") {
+    const selectedNode = state.report.graph?.nodes?.find((node) => node.id === state.selection.id);
+    if (selectedNode?.type === "goal" && selectedNode.id !== state.goalId) {
+      state.goalId = selectedNode.id;
+      state.activePath = null;
+    }
+  }
+  state.mobilePanel = window.innerWidth <= 900 ? "inspector" : state.mobilePanel;
+  render();
+}
+
 root.addEventListener("click", async (event) => {
   const action = event.target.closest("[data-action]")?.dataset.action;
   if (action === "start-workflow") { await showWorkflow(); return; }
@@ -906,7 +981,31 @@ root.addEventListener("click", async (event) => {
     }
     return;
   }
-  if (action === "upload") fileInput.click();
+  if (action === "upload") {
+    importDialog.querySelector("strong").textContent = "";
+    importDialog.showModal();
+  }
+  if (action === "files") fileInput.click();
+  if (action === "folder") folderInput.click();
+  if (action === "next-check") {
+    const { next } = reviewProgress(activeDoc(), state.selection);
+    if (!next) return;
+    state.compare = null;
+    state.exportOpen = false;
+    state.query = "";
+    state.filters = new Set(NODE_TYPES);
+    state.activePath = null;
+    selectItem(next.type, next.id);
+    const item = workspace.querySelector(`[data-select-type="${next.type}"][data-select-id="${CSS.escape(next.id)}"]`);
+    const viewport = workspace.querySelector(".graph-viewport");
+    if (item && viewport) {
+      state.view.scale = Math.max(.8, state.view.scale);
+      state.view.x = viewport.clientWidth / 2 - parseFloat(item.style.left) * state.view.scale;
+      state.view.y = viewport.clientHeight / 2 - parseFloat(item.style.top) * state.view.scale;
+      applyView();
+    }
+    return;
+  }
   if (action === "compare") {
     state.exportOpen = false;
     state.compare = state.compare ? null : { before: state.documents[0].key, after: state.activeDocument };
@@ -923,7 +1022,7 @@ root.addEventListener("click", async (event) => {
   const tab = event.target.closest("[data-tab]");
   if (tab) { state.compare = null; activateDocument(tab.dataset.tab); return; }
   const difference = event.target.closest("[data-difference]");
-  if (difference) { state.inspectorMode = "read"; state.commentComposerOpen = false; state.selection = { type: "difference", id: difference.dataset.difference }; if (window.innerWidth <= 760) { state.mobilePanel = "inspector"; inspector.classList.add("mobile-open"); } renderInspector(); workspace.querySelectorAll(".review-row").forEach((row) => row.classList.toggle("selected", row === difference)); return; }
+  if (difference) { state.inspectorMode = "read"; state.commentComposerOpen = false; state.selection = { type: "difference", id: difference.dataset.difference }; if (window.innerWidth <= 900) { state.mobilePanel = "inspector"; inspector.classList.add("mobile-open"); } renderInspector(); workspace.querySelectorAll(".review-row").forEach((row) => row.classList.toggle("selected", row === difference)); return; }
   const review = event.target.closest("[data-review]");
   if (review) {
     const revised = state.documents.find((doc) => doc.key === state.compare.after);
@@ -956,23 +1055,7 @@ root.addEventListener("click", async (event) => {
   if (action === "zoom-in") zoom(1.15);
   if (action === "zoom-out") zoom(.87);
   const selection = event.target.closest("[data-select-id]");
-  if (selection) {
-    state.inspectorMode = "read";
-    state.inlineEdit = null;
-    state.commentComposerOpen = false;
-    inspector.scrollTop = 0;
-    state.selection = { type: selection.dataset.selectType, id: selection.dataset.selectId };
-    if (state.selection.type === "edge" || state.selection.type === "node") state.activePath = null;
-    if (state.selection.type === "node") {
-      const selectedNode = state.report.graph?.nodes?.find((node) => node.id === state.selection.id);
-      if (selectedNode?.type === "goal" && selectedNode.id !== state.goalId) {
-        state.goalId = selectedNode.id;
-        state.activePath = null;
-      }
-    }
-    state.mobilePanel = window.innerWidth <= 760 ? "inspector" : state.mobilePanel;
-    render();
-  }
+  if (selection) selectItem(selection.dataset.selectType, selection.dataset.selectId);
   const path = event.target.closest("[data-path]");
   if (path) {
     const index = Number(path.dataset.path);
@@ -982,7 +1065,7 @@ root.addEventListener("click", async (event) => {
     state.inlineEdit = null;
     state.commentComposerOpen = false;
     inspector.scrollTop = 0;
-    if (window.innerWidth <= 760 && state.activePath !== null) state.mobilePanel = "inspector";
+    if (window.innerWidth <= 900 && state.activePath !== null) state.mobilePanel = "inspector";
     render();
     return;
   }
@@ -1016,12 +1099,12 @@ root.addEventListener("change", (event) => {
   if (event.target.matches("[data-verify-edge]")) {
     const doc = activeDoc(), id = event.target.dataset.verifyEdge;
     event.target.checked ? doc.verification.edges.set(id, edgeFingerprint(doc.report.graph, id)) : doc.verification.edges.delete(id);
-    saveVerification(doc); renderWorkspace(); renderInspector(); return;
+    saveVerification(doc); renderSidebar(); renderWorkspace(); renderInspector(); return;
   }
   if (event.target.matches("[data-verify-node]")) {
     const doc = activeDoc(), id = event.target.dataset.verifyNode;
     event.target.checked ? doc.verification.nodes.set(id, nodeFingerprint(doc.report.graph, id)) : doc.verification.nodes.delete(id);
-    saveVerification(doc); renderWorkspace(); renderInspector(); return;
+    saveVerification(doc); renderSidebar(); renderWorkspace(); renderInspector(); return;
   }
   if (event.target.matches("[data-verify-path]")) {
     const doc = activeDoc(), graph = doc.report.graph, goal = currentGoal(graph);
@@ -1061,11 +1144,17 @@ root.addEventListener("keydown", (event) => {
   }
 });
 
+inspector.addEventListener("change", event => {
+  if (event.target.matches("[data-reference]")) selectItem("reference", event.target.value);
+});
+const importDialog = root.querySelector(".import-dialog");
+const folderInput = root.querySelector("#assignment-folder");
+folderInput.addEventListener("change", () => loadFiles([...folderInput.files]));
 fileInput.addEventListener("change", () => loadFiles([...fileInput.files]));
 shell.addEventListener("dragover", (event) => { event.preventDefault(); overlay.hidden = false; });
 shell.addEventListener("dragleave", (event) => { if (!shell.contains(event.relatedTarget)) overlay.hidden = true; });
 shell.addEventListener("drop", (event) => { event.preventDefault(); overlay.hidden = true; loadFiles([...event.dataTransfer.files]); });
-window.addEventListener("resize", () => { if (window.innerWidth > 760) setInspectorWidth(inspector.getBoundingClientRect().width); if (window.innerWidth > 760 && state.mobilePanel) { state.mobilePanel = null; render(); } });
+window.addEventListener("resize", () => { if (window.innerWidth > 900) setInspectorWidth(inspector.getBoundingClientRect().width); if (window.innerWidth > 900 && state.mobilePanel) { state.mobilePanel = null; render(); } });
 
 function mathHtml(value) { return renderMath(value, window.katex); }
 function formatValue(value) { return Array.isArray(value) ? value.join(" · ") : typeof value === "object" ? JSON.stringify(value) : String(value); }
