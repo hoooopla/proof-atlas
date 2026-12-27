@@ -5,8 +5,8 @@ import test from "node:test";
 test("the page includes the editor and comparison assets in its static build", async () => {
   const html = await readFile(new URL("../index.html", import.meta.url), "utf8");
   const build = await readFile(new URL("../../scripts/build.mjs", import.meta.url), "utf8");
-  assert.match(html, /styles\.css\?v=math-reading-v2/);
-  assert.match(html, /app\.js\?v=math-reading-v2/);
+  assert.match(html, /styles\.css\?v=assignment-v1/);
+  assert.match(html, /app\.js\?v=assignment-v1/);
   assert.match(build, /review-core\.js/);
   assert.match(build, /verification-core\.js/);
 });
